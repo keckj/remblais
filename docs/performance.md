@@ -14,7 +14,7 @@ in every case measured so far.
   later call share one compiled kernel. The host overhead of a kernox call
   is also lower than that of a PyKeOps `Genred` call, which matters for
   small clouds.
-- **Two reductions per iteration instead of four.** The debiased Sinkhorn
+- **Two reductions per iteration instead of four in `online`.** The debiased Sinkhorn
   loop needs four softmins per iteration (x to y, y to x, x to x, y to y).
   Those that share the same set of columns are fused into one reduction over
   concatenated rows.
@@ -23,6 +23,9 @@ in every case measured so far.
 - **Dense fallback for tiny clusters.** In 3D with few points per cluster,
   block-sparse computation wastes most of each GPU tile; remblais detects it
   and computes the fine level densely when that is cheaper.
+- **Contiguous sparse intervals.** Consecutive kept clusters share one
+  reduction interval, avoiding a tile restart at every cluster boundary.
+  The selected point pairs and their order are preserved.
 - **One-sided gradients.** When only one of the two clouds requires a
   gradient, the final extrapolation only differentiates the pairs it needs.
 - **Fast math by default on NVIDIA,** like PyKeOps.
@@ -191,15 +194,82 @@ This is why remblais is compared with its fast math setting on. On the CPU,
 PyKeOps compiles with `-O3 -fopenmp`, without fast math: the IEEE column is
 then the like-for-like comparison.
 
+## RTX 2080 Ti: barycenters and multiscale profiling
+
+Measured on Demeter on 2026-12-03, PyTorch 2.11.0+cu128, kernox 1.2.0,
+FP32, one CPU thread. These measurements include a forward and a backward pass.
+
+`ImagesBarycenter` now reuses an identical softmin within each iteration
+(four calls instead of five), and computes the shared initial potential once.
+For one batch of four normalized random images, `p=2`, `scaling_N=10`,
+default blur and five differentiated final iterations, the median of 11
+alternating before/after measurements after three warm-ups is:
+
+| Image size | Before (ms) | After (ms) | Time saved |
+| --- | --- | --- | --- |
+| 32 × 32 | 146.93 | 125.18 | 14.8% |
+| 64 × 64 | 163.05 | 140.63 | 13.8% |
+| 128 × 128 | 194.71 | 163.72 | 15.9% |
+
+The outputs and gradients with respect to the barycentric weights are bitwise
+identical in these cases. At 32 × 32, differentiating through all iterations
+and the input densities saves 17.6% (319.61 → 263.32 ms), with an unchanged
+output and a relative L2 gradient difference of 2.05 × 10⁻⁶.
+
+Before merging adjacent sparse intervals, profiling `multiscale` with the
+3D cloud distribution and Sinkhorn parameters described above, two warm-ups
+and five timed calls gives:
+
+| Points per cloud | Forward + backward (ms) | Block-sparse share of GPU kernel time |
+| --- | --- | --- |
+| 100,000 | 145.00 | 91.4% |
+| 1,000,000 | 8,757.91 | 99.6% |
+
+The percentages come from separate CUDA profiler runs: summed durations of
+`kp_reduce_ranges` kernels divided by all GPU kernel durations. They exclude
+host overhead and are not percentages of the wall-clock measurements.
+Both cases use sparse ranges for all three transport terms. The dominant
+remaining work is the fine-level reductions; fusing the small centroid
+softmins cannot materially accelerate the million-point case. Improving
+block occupancy or reducing fine-level pairs is the next target, with value
+and gradient accuracy to be checked if the approximation changes.
+
+Merging adjacent kept clusters into contiguous intervals reduces the first
+fine cross-transport range table at 100,000 points from 673,003 to 107,504
+intervals. On this isolated reduction, the time goes from 10.70 to 8.02 ms
+with bitwise identical output. The gain over the full forward and backward
+pass is smaller:
+
+| Points per cloud | Before merging (ms) | After merging (ms) |
+| --- | --- | --- |
+| 10,000 | 16.75 | 16.83 |
+| 100,000 | 147.71 | 141.97 |
+| 1,000,000 | 8,913.81 | 8,868.76 |
+
+These are medians of seven alternating before/after measurements (five at
+one million points), after two warm-ups per variant. The measured gain is
+3.9% at 100,000 points; the differences at 10,000 and one million points are
+below 1%, with no material speed-up demonstrated. Maximum absolute loss
+difference is 1.87 × 10⁻⁹ and relative L2 gradient difference is at most
+1.28 × 10⁻⁶ across these runs. This optimization changes range construction
+in remblais and works with the existing kernox dependency.
+
 ## Tuning
 
 A few environment variables, read when remblais is imported, change the
 strategy. They are off by default because they only help in specific cases.
 
 - `REMBLAIS_CUDA_GRAPHS=1`: the Sinkhorn iterations of the `online` backend
-  are captured in a CUDA graph on the first call for a given shape, then
-  replayed. This saves host overhead for repeated calls with the same small
-  $N$ (7.5 to 5.7 ms at $N = 10^3$, $D = 2$); there is no gain beyond $10^4$ points.
+  are captured in a CUDA graph on the first call for a given shape and
+  iteration count, then replayed. In FP32 and FP64, the points, weights, temperatures and
+  unbalanced damping coefficients can change between replays: a changing
+  estimated diameter no longer forces a new capture unless it changes the
+  number of iterations. This saves host overhead for repeated calls with
+  small $N$; the initial capture is more expensive, and large problems may
+  see no gain. Supplying a fixed `diameter` also avoids the GPU-to-CPU
+  synchronization used to estimate it. Graphs remain opt-in and are disabled
+  in distributed mode. FP16 retains a separate capture for each temperature
+  and damping schedule to preserve the precision of scalar arithmetic.
 - `REMBLAIS_DOT_MIN_DIM=16`: for the $\frac{1}{2}\|x - y\|^2$ cost in dimension 16 or more,
   computes $\langle x, y \rangle$ after centering instead of $\|x - y\|^2$. About 23 % faster in
   $D = 64$ for $N \ge 10^4$, but slower at $N = 10^3$, and the rounding error grows with

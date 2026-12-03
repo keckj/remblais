@@ -10,11 +10,10 @@ from .sinkhorn_images import softmin_grid as softmin
 
 def barycenter_iteration(f_k, g_k, d_log, eps, p, ak_log, w_k):
     # Barycenter update (geometric mean)
-    ft_k = softmin(eps, p, ak_log + g_k / eps) / eps
-    bar_log = d_log - (ft_k * w_k[:, :, None, None]).sum(1, keepdim=True)
-
-    # Symmetric updates of the potentials
     ft_k = softmin(eps, p, ak_log + g_k / eps)
+    bar_log = d_log - ((ft_k / eps) * w_k[:, :, None, None]).sum(1, keepdim=True)
+
+    # Symmetric updates: g_k has not changed, so reuse its softmin.
     gt_k = softmin(eps, p, bar_log + f_k / eps)
     f_k = (f_k + ft_k) / 2
     g_k = (g_k + gt_k) / 2
@@ -52,7 +51,8 @@ def ImagesBarycenter(measures, weights, blur=0, p=2, scaling_N=10, backward_iter
 
         sigma = 1
         eps = sigma**p
-        f_k, g_k = softmin(eps, p, ak_log_s[0]), softmin(eps, p, ak_log_s[0])
+        # Both initial potentials are identical; later updates are out of place.
+        f_k = g_k = softmin(eps, p, ak_log_s[0])
         d_log = torch.ones_like(ak_log_s[0]).sum(dim=1, keepdim=True)
         d_log = d_log - d_log.logsumexp([2, 3], keepdim=True)
 

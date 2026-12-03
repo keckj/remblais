@@ -148,8 +148,8 @@ class SamplesLoss(Module):
                 raise ImportError("SamplesLoss(distributed=...) needs kernox 1.2 or later (kernox.distributed)") from e
         self.distributed = distributed
 
-    def select_backend(self, B, N, M, D, labelled):
-        """Rule used by ``backend="auto"`` (the one of GeomLoss v0.3.1)."""
+    def select_backend(self, B, N, M, D, labelled, device=None, dtype=None):
+        """Choose a backend using the batch size and the measured CUDA FP32 crossover."""
         backend = self.backend
         if labelled:
             if backend in ("auto", "multiscale"):
@@ -158,9 +158,15 @@ class SamplesLoss(Module):
         if backend == "auto":
             if is_symbolic_only(self.cost):  # no dense routine: only the online backend applies
                 return "online"
-            if M * N <= 5000**2:
+            dense_limit = 5000**2
+            if (self.loss == "sinkhorn" and self.p == 2 and self.cost is None
+                    and device is not None and _kp.default_fast_math(device, dtype)):
+                # NVIDIA FP32, default quadratic cost: the fused reductions
+                # already beat dense Torch matrices around 10³ points.
+                dense_limit = 512**2
+            if max(B, 1) * M * N <= dense_limit:
                 return "tensorized"
-            if D <= 3 and self.loss == "sinkhorn" and M * N > 10000**2 and self.p == 2:
+            if B <= 1 and D <= 3 and self.loss == "sinkhorn" and M * N > 10000**2 and self.p == 2:
                 return "multiscale"
             return "online"
         return backend
@@ -169,15 +175,15 @@ class SamplesLoss(Module):
         l_x, α, x, l_y, β, y = self.process_args(*args)
         B, N, M, D, l_x, α, l_y, β = self.check_shapes(l_x, α, x, l_y, β, y)
 
-        backend = self.select_backend(B, N, M, D, l_x is not None or l_y is not None)
+        backend = self.select_backend(B, N, M, D, l_x is not None or l_y is not None, x.device, x.dtype)
 
         if backend == "multiscale":  # the multiscale backend handles unbatched measures
             if B == 1:
                 α, x, β, y = α.squeeze(0), x.squeeze(0), β.squeeze(0), y.squeeze(0)
             elif B > 1:
-                warnings.warn("The 'multiscale' backend do not support batchsize > 1. "
-                              "Using 'tensorized' instead: beware of memory overflows!")
-                backend = "tensorized"
+                warnings.warn("The 'multiscale' backend does not support batchsize > 1. "
+                              "Using 'online' instead.")
+                backend = "online"
 
         if B == 0 and backend in ("tensorized", "online"):
             α, x, β, y = α.unsqueeze(0), x.unsqueeze(0), β.unsqueeze(0), y.unsqueeze(0)

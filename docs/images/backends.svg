@@ -1,12 +1,12 @@
-<svg class="kxfig" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 250" width="720" height="250" role="img" aria-label="How backend=&quot;auto&quot; chooses a backend">
+<svg class="kxfig" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 290" width="720" height="290" role="img" aria-label="How backend=&quot;auto&quot; chooses a backend">
 <title>How backend=&quot;auto&quot; chooses a backend</title>
 <style>.kxfig{--kx-ink:#1f2937;--kx-ink2:#556070;--kx-line:#9aa3af;--kx-grid:#e3e6ea;--kx-panel:#f4f5f7;--kx-bg:#ffffff;--kx-c1:#00897b;--kx-c1l:#cfeae6;--kx-c2:#e64a19;--kx-c2l:#fbd9cc;--kx-c3:#5c6bc0;--kx-c3l:#d9ddf2;--kx-c4:#b07d00;--kx-c4l:#f1e2bd}@media (prefers-color-scheme: dark){.kxfig{--kx-ink:#e3e6eb;--kx-ink2:#a3aab5;--kx-line:#6b7383;--kx-grid:#343947;--kx-panel:#262a34;--kx-bg:#1e2129;--kx-c1:#26a69a;--kx-c1l:#1d4440;--kx-c2:#e55a2b;--kx-c2l:#53291c;--kx-c3:#7c8ce8;--kx-c3l:#2d3360;--kx-c4:#c08a10;--kx-c4l:#4a3a14}}</style>
 <rect x="10" y="20" width="200" height="56" rx="8" style="fill:var(--kx-panel);stroke:var(--kx-line);stroke-width:1.5"/>
-<text x="110" y="45" text-anchor="middle" style='font-family:var(--md-code-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);font-size:13px;font-weight:600;fill:var(--kx-ink)'>N · M ≤ 5000²</text>
-<text x="110" y="63" text-anchor="middle" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>small problem?</text>
+<text x="110" y="45" text-anchor="middle" style='font-family:var(--md-code-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);font-size:13px;font-weight:600;fill:var(--kx-ink)'>B · N · M ≤ limit</text>
+<text x="110" y="63" text-anchor="middle" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>512² or 5000² (see below)</text>
 <rect x="10" y="150" width="200" height="66" rx="8" style="fill:var(--kx-panel);stroke:var(--kx-line);stroke-width:1.5"/>
 <text x="110" y="180" text-anchor="middle" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:13px;font-weight:600;fill:var(--kx-ink)'>Sinkhorn, p = 2, D ≤ 3</text>
-<text x="110" y="198" text-anchor="middle" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>and N · M &gt; 10⁸?</text>
+<text x="110" y="198" text-anchor="middle" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>B = 1 and N · M &gt; 10⁸?</text>
 <rect x="300" y="20" width="200" height="56" rx="8" style="fill:var(--kx-c3l);stroke:var(--kx-c3);stroke-width:1.5"/>
 <text x="400" y="45" text-anchor="middle" style='font-family:var(--md-code-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);font-size:13px;font-weight:600;fill:var(--kx-ink)'>tensorized</text>
 <text x="400" y="63" text-anchor="middle" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>dense N × M PyTorch matrices</text>
@@ -28,10 +28,12 @@
 <line x1="212" y1="200" x2="291.067" y2="211.033" style="fill:none;stroke:var(--kx-ink2);stroke-width:1.5"/>
 <polygon points="298.0,212.0 290.6,214.5 291.6,207.6" style="fill:var(--kx-ink2);stroke:none"/>
 <text x="252" y="220" text-anchor="middle" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>no</text>
-<text x="530" y="42" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>memory: N × M</text>
+<text x="530" y="42" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>memory: B × N × M</text>
 <text x="530" y="126" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>memory: N + M</text>
-<text x="530" y="208" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>memory: N + M</text>
-<text x="530" y="56" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>best for: up to ~5000 points</text>
+<text x="530" y="208" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>memory: B × (N + M)</text>
+<text x="530" y="56" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>best for: small problems</text>
 <text x="530" y="140" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>best for: large clouds in 1D–3D</text>
 <text x="530" y="222" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>best for: the rest, any D</text>
+<text x="10" y="264" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>512²: NVIDIA FP32 Sinkhorn, default quadratic cost. 5000²: other cases. B = 1 if unbatched.</text>
+<text x="10" y="281" text-anchor="start" style='font-family:var(--md-text-font-family, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);font-size:11px;fill:var(--kx-ink2)'>Symbolic-only costs use online; explicit cluster labels select multiscale (online for batches).</text>
 </svg>

@@ -83,20 +83,31 @@ def test_sinkhorn_images_matches_geomloss_algorithm(kw, monkeypatch, device):
 
 @needs_geomloss
 @pytest.mark.parametrize("grad", [False, True])
-def test_images_barycenter_matches_geomloss_algorithm(grad, monkeypatch, device):
+@pytest.mark.parametrize("kw", [dict(), dict(p=1), dict(backward_iterations=0),
+                                dict(backward_iterations=2)], ids=str)
+def test_images_barycenter_matches_geomloss_algorithm(grad, kw, monkeypatch, device):
     monkeypatch.setattr(gl_bary, "softmin", dense_softmin_grid)
     meas, _ = images(B=1, K=3, N=16, seed=2)
+    if grad and kw.get("backward_iterations") == 0:
+        # The full gradient through log_dens needs strictly positive densities.
+        meas = meas + 1e-4
+        meas = meas / meas.sum((-2, -1), keepdim=True)
     w = torch.tensor([[0.2, 0.5, 0.3]], dtype=torch.float64)
-    m_, w_ = meas.to(device), w.to(device)
+    m_, w_ = meas.to(device).detach().clone(), w.to(device).detach().clone()
     if grad:  # GeomLoss: the final iterations only differentiate with respect to the weights
         w_.requires_grad_(), w.requires_grad_()
-    out = remblais.ImagesBarycenter(m_, w_, scaling_N=3)
-    ref = gl_bary.ImagesBarycenter(meas, w, scaling_N=3)
+        if kw.get("backward_iterations") == 0:  # full differentiation also reaches the input densities
+            m_.requires_grad_(), meas.requires_grad_()
+    out = remblais.ImagesBarycenter(m_, w_, scaling_N=3, **kw)
+    ref = gl_bary.ImagesBarycenter(meas, w, scaling_N=3, **kw)
     assert out.shape == ref.shape == (1, 1, 16, 16)
     torch.testing.assert_close(out.detach().cpu(), ref.detach(), rtol=1e-9, atol=1e-12)
     if grad:
-        torch.testing.assert_close(torch.autograd.grad((out**2).sum(), w_)[0].cpu(),
-                                   torch.autograd.grad((ref**2).sum(), w)[0], rtol=1e-8, atol=1e-12)
+        inputs = (w_, m_) if m_.requires_grad else (w_,)
+        ref_inputs = (w, meas) if meas.requires_grad else (w,)
+        for got, want in zip(torch.autograd.grad((out**2).sum(), inputs),
+                             torch.autograd.grad((ref**2).sum(), ref_inputs)):
+            torch.testing.assert_close(got.cpu(), want, rtol=1e-8, atol=1e-12)
 
 
 def test_sinkhorn_images_close_to_samples():

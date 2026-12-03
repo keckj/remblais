@@ -86,8 +86,9 @@ print(F.shape, G.shape)
 For clouds of tens of thousands of points or more in dimension 1 to 3, the
 `multiscale` backend clusters the points on a grid, runs the first iterations
 on the centroids, then skips the blocks of pairs that are too far apart. The
-default `backend="auto"` picks it for Sinkhorn with `p=2` when $N \cdot M$ is above
-$10^8$.
+default `backend="auto"` picks it for a single Sinkhorn problem with `p=2`
+when $N \cdot M$ is above $10^8$. Batches larger than one use `online` at
+these sizes.
 
 ![The multiscale backend: clusters on a grid, coarse iterations on the centroids, kept blocks at the fine level](../images/multiscale.svg)
 

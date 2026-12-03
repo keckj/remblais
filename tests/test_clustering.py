@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from remblais.clustering import Clusters, cluster_ranges_centroids, grid_cluster
+from remblais.clustering import Clusters, cluster_ranges_centroids, from_matrix, grid_cluster
 
 from .conftest import DEVICES
 
@@ -34,6 +34,49 @@ def test_counts_with_empty_clusters(device):
     ranges, x_c, w_c = cluster_ranges_centroids(x, lab, nlab=7)
     assert ranges.cpu().tolist() == [[0, 2], [2, 2], [2, 5], [5, 5], [5, 5], [5, 6], [6, 6]]
     assert x_c.view(-1).cpu().tolist() == [0.5, 0.0, 3.0, 0.0, 0.0, 5.0, 0.0]
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("pattern", ["all", "none", "alternating", "irregular"])
+def test_merged_ranges_preserve_pairs_in_both_directions(device, pattern):
+    # Unequal cluster sizes, gaps in labels, and different numbers of clusters.
+    li = torch.tensor([0, 0, 2, 2, 5], device=device)
+    lj = torch.tensor([0, 1, 1, 3, 3, 4, 4], device=device)
+
+    def clusters(labels):
+        points = torch.arange(len(labels), dtype=torch.float64, device=device)[:, None]
+        return Clusters(torch.ones(len(labels), dtype=points.dtype, device=device), points, labels=labels)
+
+    ci, cj = clusters(li), clusters(lj)
+    keep = torch.ones(6, 5, dtype=torch.bool, device=device)
+    if pattern == "none":
+        keep[:] = False
+    elif pattern == "alternating":
+        keep[:, 1::2] = False
+    elif pattern == "irregular":
+        keep[:] = torch.tensor([[1, 1, 0, 1, 1], [0, 0, 0, 0, 0], [0, 1, 1, 1, 0],
+                                [1, 0, 1, 0, 1], [1, 1, 1, 1, 1], [0, 0, 0, 1, 1]],
+                               dtype=torch.bool, device=device)
+    ranges = from_matrix(ci, cj, keep)
+    expected = keep[li[:, None], lj[None, :]].cpu().to(torch.int64)
+
+    def expand(rows, slices, red, shape):
+        # Count every pair emitted by the ranges: catches omissions and duplicates.
+        out = torch.zeros(shape, dtype=torch.int64)
+        first = 0
+        for (lo, hi), end in zip(rows.cpu().tolist(), slices.cpu().tolist()):
+            for start, stop in red[first:end].cpu().tolist():
+                out[lo:hi, start:stop] += 1
+            first = end
+        return out
+
+    assert torch.equal(expand(ranges.ranges_i, ranges.slices_i, ranges.redranges_j,
+                              expected.shape), expected)
+    assert torch.equal(expand(ranges.ranges_j, ranges.slices_j, ranges.redranges_i,
+                              expected.T.shape), expected.T)
+    if pattern == "all" and torch.device(device).type != "xpu":
+        assert len(ranges.redranges_j) == len(ci)
+        assert len(ranges.redranges_i) == len(cj)
 
 
 def test_ranged_cost_ratio():

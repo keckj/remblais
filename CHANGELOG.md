@@ -5,6 +5,41 @@ All notable changes to remblais. Versions follow
 code, a minor version only adds features. Each section below is also the text
 of the corresponding [GitHub release](https://github.com/keckj/remblais/releases).
 
+## 2.2.1 (2026-12-03)
+
+Performance improvements for automatic backend selection, repeated Sinkhorn
+calls, image barycenters and multiscale ranges, without changing the public API.
+
+### Performance
+
+- Multiscale ranges merge adjacent kept clusters into contiguous intervals
+  on CPU and CUDA. The same point pairs are visited in the same order, with
+  fewer interval boundaries and smaller range tables.
+- `ImagesBarycenter` reuses an identical softmin within each iteration
+  (four softmins instead of five), and computes the shared initial
+  potential once. The update formulas and differentiation are unchanged.
+- `SamplesLoss(backend="auto")` selects `online` above 512² total pairs
+  for default quadratic Sinkhorn in FP32 on NVIDIA GPUs. The dense threshold
+  now includes the batch size; large batches use `online`, and explicitly
+  requesting `multiscale` for a batch falls back to `online` with a warning.
+- Opt-in FP32/FP64 CUDA graphs reuse captures when the estimated diameter, blur or
+  reach changes but the iteration count stays the same. Temperatures and
+  damping coefficients are device inputs instead of captured constants.
+
+Measured on an RTX 2080 Ti, in FP32, including forward and backward:
+
+- Automatic quadratic Sinkhorn at 5,000 points in 3D: 90.42 → 9.71 ms
+  (× 9.3), by selecting `online` instead of `tensorized`.
+- Image barycenters: 14–18% less time across the tested configurations.
+- Multiscale Sinkhorn at 100,000 points in 3D: 147.71 → 141.97 ms
+  (3.9% less time). No significant gain demonstrated at one million points.
+
+These gains depend on the workload and hardware. See
+[Performance](https://keckj.github.io/remblais/performance/) for protocols and
+numerical comparisons. CUDA graphs remain opt-in with
+`REMBLAIS_CUDA_GRAPHS=1`; FP16 keeps fixed-schedule captures to avoid coefficient
+overflow at small blur values.
+
 ## 2.2.0 (2026-11-21)
 
 A large loss can now run on several GPUs or nodes:

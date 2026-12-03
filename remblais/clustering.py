@@ -2,7 +2,7 @@
 
 Functional equivalents of ``pykeops.torch.cluster`` (``grid_cluster``,
 ``cluster_ranges_centroids``, ``sort_clusters``, ``from_matrix``), rewritten in
-Torch; the ranges are built by `kernox.ranges_from_labels`.
+Torch using the kernox range format.
 """
 
 import math
@@ -105,8 +105,31 @@ class Clusters:
 
 
 def from_matrix(clusters_i, clusters_j, keep):
-    """kernox ranges (two triplets) of the blocks (ci, cj) such that ``keep[ci, cj]``."""
-    return kp.ranges_from_labels(clusters_i.labels, clusters_j.labels, keep)
+    """kernox ranges, merging consecutive kept clusters into single intervals.
+
+    Points are sorted by cluster, so each run of true entries in a row of
+    ``keep`` is one contiguous interval. Merging preserves both the pairs and
+    their order, and avoids restarting a GPU tile at each cluster boundary.
+    """
+    if keep.device.type == "xpu":
+        # kernox handles broken nonzero/scans on affected XPU runtimes on the CPU.
+        return kp.ranges_from_labels(clusters_i.labels, clusters_j.labels, keep)
+
+    def intervals(mask, bounds):
+        starts = mask.clone()
+        ends = mask.clone()
+        starts[:, 1:] &= ~mask[:, :-1]
+        ends[:, :-1] &= ~mask[:, 1:]
+        slices = starts.sum(1).cumsum(0)
+        first = starts.nonzero()[:, 1]
+        last = ends.nonzero()[:, 1]
+        red = torch.stack((bounds[first, 0], bounds[last, 1]), dim=1)
+        return slices, red
+
+    ri, rj = clusters_i.ranges, clusters_j.ranges
+    si, red_j = intervals(keep, rj)
+    sj, red_i = intervals(keep.t(), ri)
+    return kp.Ranges(ri, si, red_j, rj, sj, red_i)
 
 
 # Dense fallback for the fine multiscale levels: if the estimated cost of the kept

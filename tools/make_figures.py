@@ -530,14 +530,14 @@ def fig_schedule(flat=None):
 
 
 def fig_backends(flat=None):
-    """backend="auto": the rule of GeomLoss."""
-    f = Fig(720, 250, 'How backend="auto" chooses a backend', flat)
+    """backend="auto": dense threshold, unbatched multiscale, then online."""
+    f = Fig(720, 290, 'How backend="auto" chooses a backend', flat)
     def box(x, y, w, h, t1, t2, fill, stroke, mono1=True):
         f.rect(x, y, w, h, fill, stroke, 1.5, rx=8)
         f.text(x + w / 2, y + h / 2 - 3, t1, 13, "ink", weight=True, mono=mono1)
         f.text(x + w / 2, y + h / 2 + 15, t2, 11, "ink2")
-    box(10, 20, 200, 56, "N · M ≤ 5000²", "small problem?", "panel", "line")
-    box(10, 150, 200, 66, "Sinkhorn, p = 2, D ≤ 3", "and N · M > 10⁸?", "panel", "line", mono1=False)
+    box(10, 20, 200, 56, "B · N · M ≤ limit", "512² or 5000² (see below)", "panel", "line")
+    box(10, 150, 200, 66, "Sinkhorn, p = 2, D ≤ 3", "B = 1 and N · M > 10⁸?", "panel", "line", mono1=False)
     box(300, 20, 200, 56, "tensorized", "dense N × M PyTorch matrices", "c3l", "c3")
     box(300, 104, 200, 56, "multiscale", "clusters + block-sparse kernox", "c1l", "c1")
     box(300, 186, 200, 56, "online", "one fused kernox reduction", "c2l", "c2")
@@ -549,12 +549,16 @@ def fig_backends(flat=None):
     f.text(252, 142, "yes", 11, "ink2")
     f.arrow(212, 200, 298, 212, "ink2", 1.5)
     f.text(252, 220, "no", 11, "ink2")
-    notes = [("memory", "N × M", "N + M", "N + M"), ("best for", "up to ~5000 points", "large clouds in 1D–3D",
+    notes = [("memory", "B × N × M", "N + M", "B × (N + M)"), ("best for", "small problems", "large clouds in 1D–3D",
                                                     "the rest, any D")]
     for k, (head, *vals) in enumerate(notes):
         f.text(530, 40 + 14 * k + 2, f"{head}: {vals[0]}", 11, "ink2", "start")
         f.text(530, 124 + 14 * k + 2, f"{head}: {vals[1]}", 11, "ink2", "start")
         f.text(530, 206 + 14 * k + 2, f"{head}: {vals[2]}", 11, "ink2", "start")
+    f.text(10, 264, "512²: NVIDIA FP32 Sinkhorn, default quadratic cost. 5000²: other cases. B = 1 if unbatched.",
+           11, "ink2", "start")
+    f.text(10, 281, "Symbolic-only costs use online; explicit cluster labels select multiscale (online for batches).",
+           11, "ink2", "start")
     return f
 
 

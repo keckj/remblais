@@ -153,14 +153,15 @@ def sinkhorn_loop_paired(cost, a_log, b_log, x, y, eps_list, rho, dot=False, deb
     return f_aa, g_bb, g_ab, f_ba
 
 
-def _scores(a_log, b_log, P_A, P_B, eps, N, M, debias):
+def _scores(a_log, b_log, P_A, P_B, eps, N, M, debias, inv_eps=None):
     """j scores (ha, hb) of sides A and B from the current potentials."""
+    inv_eps = 1.0 / eps if inv_eps is None else inv_eps
     if not debias:  # P_A = f_ba (N), P_B = g_ab (M)
-        hA = _h(b_log, P_B, eps)
-        hB = _h(a_log, P_A, eps)
+        hA = _h(b_log, P_B, inv_eps)
+        hB = _h(a_log, P_A, inv_eps)
         return (hA, hA), (hB, hB)
-    return ((_h(b_log, P_B[..., :M], eps), _h(b_log, P_A[..., N:], eps)),
-            (_h(a_log, P_A[..., :N], eps), _h(a_log, P_B[..., M:], eps)))
+    return ((_h(b_log, P_B[..., :M], inv_eps), _h(b_log, P_A[..., N:], inv_eps)),
+            (_h(a_log, P_A[..., :N], inv_eps), _h(a_log, P_B[..., M:], inv_eps)))
 
 
 def _detach_pair(h):
@@ -169,9 +170,12 @@ def _detach_pair(h):
     return (d, d) if h[1] is h[0] else (d, h[1].detach())
 
 
-def _h(log_w, P, eps):
+def _h(log_w, P, inv_eps):
     """log_w + P/ε in a single operation."""
-    return torch.add(log_w, P, alpha=1.0 / eps)
+    if isinstance(inv_eps, torch.Tensor):
+        # A device coefficient can change between CUDA graph replays.
+        return torch.addcmul(log_w, P, inv_eps)
+    return torch.add(log_w, P, alpha=inv_eps)
 
 
 def _lse_side(cost, ws, side, k, ha, hb, dot):
@@ -209,17 +213,31 @@ _GRAPH_FAILED = set()  # keys whose capture failed: eager execution
 def _graph_iterations(cost, ws, consts):
     """Iterations replayed from a CUDA graph (captured on the first call for a key).
 
-    The iterations depend only on the tensors of ``ws`` (copied into static
-    buffers) and on Python constants (ε, ρ, sizes) that are part of the key: no
-    host cost per iteration on replay.
+    In FP32/64, temperatures and damping coefficients are device inputs, so
+    changing the diameter, blur or reach reuses the graph if the iteration
+    count and tensor shapes stay the same. FP16 keeps captured Python scalars
+    to preserve Torch's FP32 scalar arithmetic. No host cost per iteration.
     """
-    key = (cost.key, consts, _kp.fast_math_enabled(), _kp.flush_denormals_enabled(), str(ws["a_log"].device), ws["a_log"].dtype,
-           tuple((k, tuple(v.shape)) for k, v in sorted(ws.items())))
+    from .sinkhorn_divergence import dampening
+
+    N, M, eps_list, rho, dot, debias = consts
+    if ws["a_log"].dtype == torch.float16:
+        # A tensor coefficient would round to FP16 inside addcmul/mul, unlike
+        # a Python scalar in add(alpha=...): 1/eps can overflow while the
+        # product P/eps is finite. Retain the original constant-schedule graph.
+        structure, graph_ws = (consts, STACKED), ws
+    else:
+        structure = (N, M, len(eps_list), dot, debias, STACKED)
+        graph_ws = dict(ws, coeffs=torch.tensor(
+            [[1.0 / e, -dampening(e, rho) * e, -0.5 * dampening(e, rho) * e] for e in eps_list],
+            dtype=ws["a_log"].dtype, device=ws["a_log"].device))
+    key = (cost.key, structure, _kp.fast_math_enabled(), _kp.flush_denormals_enabled(), str(ws["a_log"].device), ws["a_log"].dtype,
+           tuple((k, tuple(v.shape)) for k, v in sorted(graph_ws.items())))
     if key in _GRAPH_FAILED:
         return _run_iterations(cost, ws, consts)
     hit = _GRAPHS.get(key)
     if hit is None:
-        static = {k: v.clone() for k, v in ws.items()}
+        static = {k: v.clone() for k, v in graph_ws.items()}
         try:
             side = torch.cuda.Stream()
             side.wait_stream(torch.cuda.current_stream())
@@ -237,7 +255,7 @@ def _graph_iterations(cost, ws, consts):
             _GRAPHS.pop(next(iter(_GRAPHS)))
         hit = _GRAPHS[key] = (graph, static, outs)
     graph, static, outs = hit
-    for k, v in ws.items():
+    for k, v in graph_ws.items():
         static[k].copy_(v)
     graph.replay()
     return outs[0].clone(), outs[1].clone()
@@ -249,18 +267,20 @@ def _run_iterations(cost, ws, consts):
 
     N, M, eps_list, rho, dot, debias = consts
     a_log, b_log = ws["a_log"], ws["b_log"]
+    coeffs = ws.get("coeffs")
     eps = eps_list[0]
-    damping = dampening(eps, rho)
-    P_A = _lse_side(cost, ws, "A", 0, b_log, b_log, dot).mul_(-damping * eps)
-    P_B = _lse_side(cost, ws, "B", 0, a_log, a_log, dot).mul_(-damping * eps)
+    initial_scale = -dampening(eps, rho) * eps if coeffs is None else coeffs[0, 1]
+    P_A = _lse_side(cost, ws, "A", 0, b_log, b_log, dot).mul_(initial_scale)
+    P_B = _lse_side(cost, ws, "B", 0, a_log, a_log, dot).mul_(initial_scale)
     for k, eps in enumerate(eps_list):
-        damping = dampening(eps, rho)
-        hA, hB = _scores(a_log, b_log, P_A, P_B, eps, N, M, debias)
+        update_scale = -0.5 * dampening(eps, rho) * eps if coeffs is None else coeffs[k, 2]
+        inv_eps = None if coeffs is None else coeffs[k, 0]
+        hA, hB = _scores(a_log, b_log, P_A, P_B, eps, N, M, debias, inv_eps=inv_eps)
         L_A = _lse_side(cost, ws, "A", k, *hA, dot)
         L_B = _lse_side(cost, ws, "B", k, *hB, dot)
         # P ← ½ (P + damping · (−ε L)), in place on the fresh output L
-        P_A = L_A.mul_(-0.5 * damping * eps).add_(P_A, alpha=0.5)
-        P_B = L_B.mul_(-0.5 * damping * eps).add_(P_B, alpha=0.5)
+        P_A = L_A.mul_(update_scale).add_(P_A, alpha=0.5)
+        P_B = L_B.mul_(update_scale).add_(P_B, alpha=0.5)
     return P_A, P_B
 
 

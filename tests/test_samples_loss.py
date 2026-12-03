@@ -209,6 +209,65 @@ def test_symbolic_cost_selects_online():
     assert with_routine.select_backend(1, 10, 10, 2, False) == "tensorized"
 
 
+@pytest.mark.parametrize("B,N,M,D,selection_device,dtype,kw,expected", [
+    (0, 512, 512, 3, "cuda", torch.float32, {}, "tensorized"),
+    (0, 513, 512, 3, "cuda", torch.float32, {}, "online"),
+    (0, 5000, 5000, 3, "cuda", torch.float32, {}, "online"),
+    (4, 300, 300, 3, "cuda", torch.float32, {}, "online"),
+    (1, 20000, 20000, 3, "cuda", torch.float32, {}, "multiscale"),
+    (4, 20000, 20000, 3, "cuda", torch.float32, {}, "online"),
+    (0, 20000, 20000, 64, "cuda", torch.float32, {}, "online"),
+    (0, 3000, 3000, 3, "cpu", torch.float32, {}, "tensorized"),
+    (4, 3000, 3000, 3, "cpu", torch.float32, {}, "online"),
+    (0, 3000, 3000, 3, "xpu", torch.float32, {}, "tensorized"),
+    (0, 3000, 3000, 3, "cuda", torch.float64, {}, "tensorized"),
+    (0, 3000, 3000, 3, "cuda", torch.float32, {"p": 1}, "tensorized"),
+    (0, 3000, 3000, 3, "cuda", torch.float32, {"loss": "gaussian"}, "tensorized"),
+    (0, 3000, 3000, 3, "cuda", torch.float32, {"backend": "tensorized"}, "tensorized"),
+])
+def test_auto_backend_device_and_batch(B, N, M, D, selection_device, dtype, kw, expected, monkeypatch):
+    # Selection is independent of GPU availability; emulate the NVIDIA policy
+    # even when this test runs on a CPU-only or ROCm host.
+    monkeypatch.setattr(torch.version, "hip", None)
+    assert SamplesLoss(**kw).select_backend(B, N, M, D, False, selection_device, dtype) == expected
+
+
+def test_auto_backend_rocm_keeps_dense_threshold(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", "test")
+    assert SamplesLoss().select_backend(0, 3000, 3000, 3, False, "cuda", torch.float32) == "tensorized"
+
+
+def test_batched_multiscale_falls_back_to_online(device):
+    inputs = measures(B=2, grad=True, device=device)
+    ref, ref_grads = _value_and_grads(SamplesLoss(backend="online"), inputs)
+    with pytest.warns(UserWarning, match="Using 'online' instead"):
+        value, grads = _value_and_grads(SamplesLoss(backend="multiscale"), inputs)
+    _close(value, ref, 0, 0)
+    for got, want in zip(grads, ref_grads):
+        _close(got, want, 0, 0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available() or torch.version.hip is not None, reason="NVIDIA CUDA required")
+def test_auto_cuda_forward_uses_online(monkeypatch):
+    from remblais.samples_loss import routines
+
+    calls = []
+    online = routines["sinkhorn"]["online"]
+
+    def record(*args, **kwargs):
+        calls.append(True)
+        return online(*args, **kwargs)
+
+    monkeypatch.setitem(routines["sinkhorn"], "online", record)
+    inputs = measures(N=600, M=500, D=3, dtype=torch.float32, device="cuda", grad=True)
+    value, grads = _value_and_grads(SamplesLoss(), inputs)
+    assert calls == [True]
+    ref, ref_grads = _value_and_grads(SamplesLoss(backend="online"), inputs)
+    _close(value, ref, 0, 0)
+    for got, want in zip(grads, ref_grads):
+        _close(got, want, 0, 0)
+
+
 def test_kernox_formula_cost_batched(device):
     a, x, b, y = [t.to(device) for t in measures(B=3, D=3)]
     w = torch.tensor([1.0, 2.0, 0.5], dtype=torch.float64)
@@ -437,24 +496,100 @@ def test_dot_form_equals_direct(D, device):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs: requires an NVIDIA GPU")
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_cuda_graph_iterations_equal_eager(dtype, monkeypatch):
+@pytest.mark.parametrize("B,N,M,p,debias,dot,potentials", [
+    (None, 300, 200, 2, True, False, False),
+    (None, 256, 256, 2, True, False, True),
+    (2, 80, 64, 1, False, False, False),
+    (2, 80, 80, 2, True, True, False),
+    (None, 90, 70, 2, False, True, False),
+])
+def test_cuda_graph_iterations_equal_eager(dtype, B, N, M, p, debias, dot, potentials, monkeypatch):
     import importlib
 
     rs = importlib.import_module("remblais.sinkhorn_samples")
-    vals = []
-    for graphs in (False, True, True):  # the 2nd graph call replays the captured graph
-        monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", graphs)
-        a, x, b, y = [t.to("cuda").requires_grad_() for t in measures(N=300, M=200, D=3, dtype=dtype, seed=len(vals))]
-        val = SamplesLoss(backend="online")(a, x, b, y)
-        vals.append((val.detach(), torch.autograd.grad(val, (a, x, b, y)), (a, x, b, y)))
-    # same data for the 1st (eager) call and an eager recomputation of the 3rd
+    monkeypatch.setattr(rs, "_GRAPHS", {})
+    monkeypatch.setattr(rs, "_GRAPH_FAILED", set())
+    monkeypatch.setattr(rs, "DOT_MIN_DIM", 0 if dot else 10**9)
+    for i, reach in enumerate((None, 0.3, 0.5)):
+        inputs = measures(N=N, M=M, B=B, D=3, dtype=dtype, device="cuda", seed=i, grad=True)
+        # New points change the estimated diameter; blur and damping also
+        # change, but this schedule still has the same iteration count.
+        loss = SamplesLoss(backend="online", p=p, debias=debias, potentials=potentials,
+                           blur=0.05 * (1 + 0.01 * i), reach=reach)
+        monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", False)
+        ref, ref_grads = _value_and_grads(loss, inputs)
+        monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", True)
+        value, grads = _value_and_grads(loss, inputs)
+        _close(value, ref, 1e-5 if dtype == torch.float32 else 1e-12, 1e-7 if dtype == torch.float32 else 1e-14)
+        for got, want in zip(grads, ref_grads):
+            _close(got, want, 1e-4 if dtype == torch.float32 else 1e-10, 1e-7 if dtype == torch.float32 else 1e-13)
+        assert not rs._GRAPH_FAILED  # success must not be a silent eager fallback
+        assert len(rs._GRAPHS) == 1  # two genuine replays on changed inputs
+
+    # Changing the schedule length requires a new capture.
+    loss.blur = 0.005
     monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", False)
-    for v, g, inp in vals[1:]:
-        ref = SamplesLoss(backend="online")(*inp)
-        _close(v, ref.detach(), 1e-6 if dtype == torch.float32 else 1e-13, 0)
-        for u, w in zip(g, torch.autograd.grad(ref, inp)):
-            _close(u, w, 1e-5 if dtype == torch.float32 else 1e-12, 1e-9 if dtype == torch.float32 else 1e-15)
-    assert len(rs._GRAPH_FAILED) == 0
+    with torch.no_grad():
+        ref = loss(*inputs)
+        monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", True)
+        value = loss(*inputs)
+    for got, want in zip(value if potentials else (value,), ref if potentials else (ref,)):
+        _close(got, want, 1e-5 if dtype == torch.float32 else 1e-12, 1e-7 if dtype == torch.float32 else 1e-14)
+    assert not rs._GRAPH_FAILED
+    assert len(rs._GRAPHS) == 2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs require CUDA")
+@pytest.mark.parametrize("blur", [0.05, 0.003])
+def test_cuda_graph_fp16_preserves_scalar_precision(blur, monkeypatch):
+    import importlib
+
+    rs = importlib.import_module("remblais.sinkhorn_samples")
+    monkeypatch.setattr(rs, "_GRAPHS", {})
+    monkeypatch.setattr(rs, "_GRAPH_FAILED", set())
+    loss = SamplesLoss(backend="online", blur=blur)
+    for seed in (0, 1):
+        inputs = measures(N=70, M=60, D=3, dtype=torch.float16, device="cuda", grad=True, seed=seed)
+        monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", False)
+        ref, ref_grads = _value_and_grads(loss, inputs)
+        monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", True)
+        value, grads = _value_and_grads(loss, inputs)
+        assert value.isfinite().all()
+        _close(value, ref, 0, 0)
+        for got, want in zip(grads, ref_grads):
+            assert got.isfinite().all()
+            _close(got, want, 0, 0)
+    assert not rs._GRAPH_FAILED
+    assert len(rs._GRAPHS) == 2  # FP16 keeps the original fixed schedules
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs require CUDA")
+def test_cuda_graph_capture_failure_falls_back(monkeypatch):
+    import importlib
+
+    rs = importlib.import_module("remblais.sinkhorn_samples")
+    monkeypatch.setattr(rs, "_GRAPHS", {})
+    monkeypatch.setattr(rs, "_GRAPH_FAILED", set())
+    attempts = []
+
+    def fail_capture():
+        attempts.append(True)
+        raise RuntimeError("capture unavailable")
+
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", fail_capture)
+    loss = SamplesLoss(backend="online", reach=0.3)
+    for seed in (0, 1):
+        inputs = measures(N=90, M=70, D=3, device="cuda", grad=True, seed=seed)
+        monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", False)
+        ref, ref_grads = _value_and_grads(loss, inputs)
+        monkeypatch.setattr(rs, "USE_CUDA_GRAPHS", True)
+        value, grads = _value_and_grads(loss, inputs)
+        _close(value, ref, 0, 0)
+        for got, want in zip(grads, ref_grads):
+            _close(got, want, 0, 0)
+    assert attempts == [True]
+    assert not rs._GRAPHS
+    assert len(rs._GRAPH_FAILED) == 1
 
 
 def test_flush_denormals_option(device):

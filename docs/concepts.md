@@ -160,9 +160,16 @@ backends compute the same quantity; they differ in speed and memory.
   interaction must be to be skipped, and `cluster_scale` the size of the grid
   cells.
 
-The default, `backend="auto"`, uses the rule of GeomLoss: `tensorized` when
-$N \cdot M \le 5000^2$, `multiscale` for Sinkhorn with `p=2` in dimension 3 or less
-when $N \cdot M > 10^4 \cdot 10^4$, and `online` otherwise.
+The default, `backend="auto"`, uses `tensorized` for small problems. The limit
+is $B \cdot N \cdot M \le 512^2$ for FP32 Sinkhorn with the default quadratic
+cost (`p=2`) on NVIDIA GPUs, and $B \cdot N \cdot M \le 5000^2$ otherwise
+($B=1$ for an unbatched input). Above that limit, it selects `multiscale` for
+a single Sinkhorn problem with `p=2`, dimension 3 or less, and
+$N \cdot M > 10^8$; otherwise it selects `online`. Symbolic-only costs always
+use `online`. Explicit backend choices override these thresholds.
+
+`multiscale` does not support batches larger than one: requesting it for a
+batch falls back to `online`, with a warning.
 
 ![How backend="auto" chooses between tensorized, multiscale and online](images/backends.svg)
 
